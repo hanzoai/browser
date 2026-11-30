@@ -15,13 +15,47 @@ const maxTokens = 1024 * 4;
 class ChatLlama extends ChatOpenAI {
   constructor(args: any) {
     super(args);
+    const completions = (this as any).completions;
+    if (completions && typeof completions.completionWithRetry === 'function') {
+      const originalCompletionWithRetry = completions.completionWithRetry.bind(completions);
+      completions.completionWithRetry = async (request: any, options?: any) => {
+        const response = await originalCompletionWithRetry(request, options);
+        if (response?.completion_message?.content?.text) {
+          return {
+            id: response.id || 'llama-response',
+            object: 'chat.completion',
+            created: Date.now(),
+            model: request.model,
+            choices: [
+              {
+                index: 0,
+                message: {
+                  role: 'assistant',
+                  content: response.completion_message.content.text,
+                },
+                finish_reason: response.completion_message.stop_reason || 'stop',
+              },
+            ],
+            usage: {
+              prompt_tokens: response.metrics?.find((m: any) => m.metric === 'num_prompt_tokens')?.value || 0,
+              completion_tokens: response.metrics?.find((m: any) => m.metric === 'num_completion_tokens')?.value || 0,
+              total_tokens: response.metrics?.find((m: any) => m.metric === 'num_total_tokens')?.value || 0,
+            },
+          };
+        }
+        return response;
+      };
+    }
   }
 
   // Override the completionWithRetry method to intercept and transform the response
   async completionWithRetry(request: any, options?: any): Promise<any> {
     try {
-      // Make the request using the parent's implementation
-      const response = await super.completionWithRetry(request, options);
+      // Make the request using prototype or completions delegate
+      const superMethod = (ChatOpenAI.prototype as any).completionWithRetry;
+      const response = superMethod
+        ? await superMethod.call(this, request, options)
+        : await (this as any).completions?.completionWithRetry(request, options);
 
       // Check if this is a Llama API response format
       if (response?.completion_message?.content?.text) {
